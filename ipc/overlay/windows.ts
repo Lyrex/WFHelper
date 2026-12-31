@@ -178,24 +178,33 @@ function intendedBounds(win: { getBounds(): AreaRect }): AreaRect {
 }
 
 /** `edge` names the dragged sides, e.g. "se"; without one the whole rect moves. */
-function draggedBounds(
-  from: AreaRect,
-  dx: number,
-  dy: number,
+function draggedBounds(from: AreaRect, dx: number, dy: number, edge: string): AreaRect {
+  if (!edge) return { ...from, x: from.x + dx, y: from.y + dy };
+  return {
+    x: from.x + (edge.includes("w") ? dx : 0),
+    y: from.y + (edge.includes("n") ? dy : 0),
+    width: from.width + (edge.includes("e") ? dx : edge.includes("w") ? -dx : 0),
+    height: from.height + (edge.includes("s") ? dy : edge.includes("n") ? -dy : 0),
+  };
+}
+
+const NO_LIMIT = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+
+/** Stops the dragged sides at the minimum size and at `limit`; the others stay put. */
+function limitEdges(
+  rect: AreaRect,
   edge: string,
   min: { width: number; height: number },
+  limit = NO_LIMIT,
 ): AreaRect {
-  if (!edge) return { ...from, x: from.x + dx, y: from.y + dy };
-  const wantedWidth = from.width + (edge.includes("e") ? dx : edge.includes("w") ? -dx : 0);
-  const wantedHeight = from.height + (edge.includes("s") ? dy : edge.includes("n") ? -dy : 0);
-  const width = Math.max(min.width, wantedWidth);
-  const height = Math.max(min.height, wantedHeight);
-  return {
-    x: edge.includes("w") ? from.x + from.width - width : from.x,
-    y: edge.includes("n") ? from.y + from.height - height : from.y,
-    width,
-    height,
-  };
+  let { x: left, y: top } = rect;
+  let right = left + rect.width;
+  let bottom = top + rect.height;
+  if (edge.includes("w")) left = Math.min(right - min.width, Math.max(left, limit.left));
+  if (edge.includes("n")) top = Math.min(bottom - min.height, Math.max(top, limit.top));
+  if (edge.includes("e")) right = Math.max(left + min.width, Math.min(right, limit.right));
+  if (edge.includes("s")) bottom = Math.max(top + min.height, Math.min(bottom, limit.bottom));
+  return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
 type OverlayMover = (dx: number, dy: number, edge: string) => void;
@@ -283,6 +292,8 @@ export function createOverlayWindowsController(options: OverlayWindowsController
   let overlayAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
   let overlayAutoHideAt = 0;
   let suppressMoveSave = false;
+  // Where an edge drag has pulled the overlay before limits, so it keeps to the pointer.
+  let pulledBounds: AreaRect | null = null;
   // Windows delivers resize events after setBounds returns, so a timer-based suppression
   // races them.
   let selfRequestedSizes: Array<{ width: number; height: number }> = [];
@@ -484,18 +495,34 @@ export function createOverlayWindowsController(options: OverlayWindowsController
   }
 
   function dragOverlayBy(dx: number, dy: number, edge: string): void {
+    // A zero delta is the press that starts an edge drag.
+    if (!dx && !dy) {
+      pulledBounds = null;
+      return;
+    }
     const min = { width: resizeMinWidth, height: resizeMinHeight };
     if (!isLayerMode()) {
+      // A plain Wayland window cannot move itself, so its left and top edges cannot follow.
+      if (isNativeWayland() && /[nw]/.test(edge)) return;
       const overlayWindow = readOverlayWindow();
       if (!overlayWindow || overlayWindow.isDestroyed()) return;
-      placeWindow(overlayWindow, draggedBounds(intendedBounds(overlayWindow), dx, dy, edge, min));
+      const from = (edge && pulledBounds) || intendedBounds(overlayWindow);
+      pulledBounds = draggedBounds(from, dx, dy, edge);
+      placeWindow(overlayWindow, limitEdges(pulledBounds, edge, min));
       return;
     }
     if (!windowStateKey || !onWindowBoundsChanged) return;
     const bounds = getOverlayBoundsForActiveDisplay(lastOverlayAnchorMeta);
-    const next = draggedBounds(bounds, dx, dy, edge, min);
     const zoom = bounds.zoomFactor;
     const display = displayMatchingBounds(bounds) || getDisplayForOverlay(lastOverlayAnchorMeta);
+    const area = display.workArea;
+    pulledBounds = draggedBounds((edge && pulledBounds) || bounds, dx, dy, edge);
+    const next = limitEdges(pulledBounds, edge, min, {
+      left: area.x + OVERLAY_AREA_MARGIN.x,
+      top: area.y + OVERLAY_AREA_MARGIN.top,
+      right: area.x + area.width - OVERLAY_AREA_MARGIN.x,
+      bottom: area.y + area.height - OVERLAY_AREA_MARGIN.bottom,
+    });
     const displayId = display ? String(display.id) : null;
     onWindowBoundsChanged(windowStateKey, {
       x: next.x,

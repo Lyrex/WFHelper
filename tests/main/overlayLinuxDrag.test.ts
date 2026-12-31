@@ -18,7 +18,7 @@ function outward(rect: Rect, scale: number): Rect {
 }
 
 /** Chromium on X11 keeps device pixels and rounds outward on the way in and out. */
-function openX11Overlay() {
+function openOverlay(backend: "x11" | "layer" | "wayland" = "x11") {
   const area = { x: 0, y: 0, width: 1536, height: 1000 };
   const display = { id: 1, bounds: area, workArea: area };
   const listeners = new Map<string, () => void>();
@@ -63,7 +63,11 @@ function openX11Overlay() {
     windowStateKey: "reward",
     onWindowBoundsChanged: createOverlayWindowBoundsChangeHandler({ ctx, save: () => {} }),
     platform: "linux",
-    isNativeWayland: () => false,
+    isNativeWayland: () => backend !== "x11",
+    createPresentation: (() =>
+      backend === "layer"
+        ? { attach: vi.fn(), hide: vi.fn(), applyGeometry: vi.fn() }
+        : null) as never,
   }).createOverlayWindow({ show: false });
   vi.advanceTimersByTime(500);
   return { win, ctx, options: BrowserWindow.mock.calls[0][0] };
@@ -77,7 +81,7 @@ it.each([
   ["se", 2, 1, { x: 201, y: 153, width: 500, height: 680 }],
   ["nw", 20, 1, { x: 381, y: 193, width: 240, height: 600 }],
 ])("drags an X11 overlay by '%s' at a fractional scale", (edge, dx, dy, wanted) => {
-  const { win, ctx, options } = openX11Overlay();
+  const { win, ctx, options } = openOverlay();
   for (let tick = 0; tick < 40; tick += 1) moveOverlayWindowBy(win, dx, dy, edge);
   vi.advanceTimersByTime(500);
 
@@ -91,6 +95,25 @@ it.each([
   });
   // A resizable X11 window keeps border presses from the page.
   expect(options.resizable).toBe(false);
+});
+
+it("keeps a resized edge with the pointer after it was pulled past the minimum", () => {
+  const { win } = openOverlay();
+  for (const dx of [0, -300, 120]) moveOverlayWindowBy(win, dx, 0, "e");
+  expect(Math.abs(win.getBounds().width - 240)).toBeLessThanOrEqual(4);
+});
+
+it("stops a layer surface's edge at the screen margin without moving the far side", () => {
+  const { win, ctx } = openOverlay("layer");
+  for (const dx of [0, -150, -150]) moveOverlayWindowBy(win, dx, 0, "w");
+  expect(ctx.overlaySettings.overlayWindowBounds?.reward).toMatchObject({ x: 16, width: 605 });
+});
+
+it("ignores the left and top edges of a plain Wayland window", () => {
+  const { win } = openOverlay("wayland");
+  const before = win.getBounds();
+  for (const edge of ["w", "ne"]) moveOverlayWindowBy(win, -50, -50, edge);
+  expect(win.getBounds()).toEqual(before);
 });
 
 it.each([
@@ -127,5 +150,5 @@ it.each([
   };
   fire("mousedown", 398, 298);
   fire("mousemove", 408, 303);
-  expect(moveBy.mock.calls).toEqual([[10, 5, edge]]);
+  expect(moveBy.mock.calls).toEqual([...(edge ? [[0, 0, edge]] : []), [10, 5, edge]]);
 });

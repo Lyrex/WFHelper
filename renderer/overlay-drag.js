@@ -92,7 +92,8 @@
       dragButton = event.button;
       lastScreenX = event.screenX;
       lastScreenY = event.screenY;
-      if (!resizeEdge) document.documentElement.classList.add("is-overlay-dragging");
+      if (resizeEdge) options.moveBy(0, 0, resizeEdge);
+      else document.documentElement.classList.add("is-overlay-dragging");
     });
 
     document.addEventListener("mousemove", (event) => {

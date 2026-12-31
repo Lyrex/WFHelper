@@ -60,7 +60,7 @@ function setOverlayInteractiveMode(interactive) {
   if (!closeButton) return;
   closeButton.classList.toggle("is-hidden", !overlayInteractiveMode);
   if (!overlayInteractiveMode) {
-    document.documentElement.classList.remove("is-overlay-dragging");
+    document.documentElement.classList.remove("is-overlay-dragging", "is-overlay-edge");
   }
 }
 

@@ -57,7 +57,7 @@ function setOverlayInteractiveMode(interactive) {
     rescanButton.classList.toggle("is-hidden", !_overlayInteractiveMode || !_isLeft);
   renderInteractionHint();
   if (!_overlayInteractiveMode) {
-    document.documentElement.classList.remove("is-overlay-dragging");
+    document.documentElement.classList.remove("is-overlay-dragging", "is-overlay-edge");
   }
 }
 
