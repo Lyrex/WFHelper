@@ -376,7 +376,8 @@ function moveInteractiveOverlayWindow(sender: WebContents, rawDelta: unknown): v
   if (Math.abs(dx) > 1000 || Math.abs(dy) > 1000) return;
   if (dx === 0 && dy === 0) return;
 
-  moveOverlayWindowBy(win, dx, dy);
+  const edge = /^[ns]?[ew]?$/.exec(String(delta.edge))?.[0] ?? "";
+  moveOverlayWindowBy(win, dx, dy, edge);
 }
 
 function register(): void {

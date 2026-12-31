@@ -1088,8 +1088,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   window.installOverlayDrag({
     isInteractive: () => overlayInteractiveMode && !rewardLayoutEditor?.isEditing(),
-    moveBy: (dx, dy) => {
-      window.overlay.moveBy(dx, dy);
+    moveBy: (dx, dy, edge) => {
+      window.overlay.moveBy(dx, dy, edge);
       markOverlayMoved();
     },
   });
