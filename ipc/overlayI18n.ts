@@ -2,6 +2,7 @@ import de from "../src/i18n/de.json";
 import en from "../src/i18n/en.json";
 import es from "../src/i18n/es.json";
 import ko from "../src/i18n/ko.json";
+import ja from "../src/i18n/ja.json";
 import zh from "../src/i18n/zh.json";
 
 type MessageKey = keyof typeof en;
@@ -122,6 +123,25 @@ const OVERLAY_MESSAGE_KEYS = [
   "rivens.detail.noSimilarFound",
   "rivens.wfmUnavailableHint",
   "rivens.wfmUnavailableTitle",
+  "rivens.wfmUnavailable.rateLimited",
+  "rivens.wfmUnavailable.rateLimitedNoWait",
+  "rivens.wfmUnavailable.rateLimitedHint",
+  "rivens.wfmUnavailable.queueFull",
+  "rivens.wfmUnavailable.queueFullHint",
+  "rivens.wfmUnavailable.challenge",
+  "rivens.wfmUnavailable.challengeHint",
+  "rivens.wfmUnavailable.clearanceEmpty",
+  "rivens.wfmUnavailable.clearanceEmptyHint",
+  "rivens.wfmUnavailable.timeout",
+  "rivens.wfmUnavailable.timeoutHint",
+  "rivens.wfmUnavailable.refused",
+  "rivens.wfmUnavailable.refusedGeneric",
+  "rivens.wfmUnavailable.refusedHint",
+  "rivens.wfmUnavailable.serverError",
+  "rivens.wfmUnavailable.serverErrorGeneric",
+  "rivens.wfmUnavailable.serverErrorHint",
+  "rivens.wfmUnavailable.failed",
+  "rivens.wfmUnavailable.failedHint",
   "settings.overlayTitle",
   "settings.rivenOverlay",
   "stats.filterPurchase",
@@ -131,7 +151,7 @@ const OVERLAY_MESSAGE_KEYS = [
 
 // Same fallback chain as the renderer: a locale may be partial and every hole
 // is served by English.
-const DICTIONARIES: Record<string, Dictionary> = { en, de, es, zh, ko };
+const DICTIONARIES: Record<string, Dictionary> = { en, de, es, ja, zh, ko };
 
 const DEFAULT_LOCALE = "en";
 let activeLocale = DEFAULT_LOCALE;

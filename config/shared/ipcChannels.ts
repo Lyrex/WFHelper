@@ -70,6 +70,8 @@ export const MARKET_ALERTS_EXPORT = "market-alerts:export";
 export const MARKET_ALERTS_IMPORT = "market-alerts:import";
 /** Main -> renderer push: a hit was recorded or the engine status moved. */
 export const MARKET_ALERTS_CHANGED = "market-alerts:changed";
+/** Main -> renderer push: open Market Alerts and focus a specific hit row. */
+export const MARKET_ALERTS_FOCUS_HIT = "market-alerts:focus-hit";
 
 export const APP_UPDATE_CHECK = "app:update-check";
 export const APP_UPDATE_STATE = "app:update-state";
@@ -105,6 +107,11 @@ export const NOTIFICATION_TEST = "notification-test";
 export const NOTIFICATION_CHANNELS_GET = "notification-channels:get";
 export const NOTIFICATION_CHANNELS_SET_WEBHOOK = "notification-channels:set-webhook";
 export const NOTIFICATION_CHANNELS_CLEAR_WEBHOOK = "notification-channels:clear-webhook";
+export const NOTIFICATION_CHANNELS_SET_SOURCE_WEBHOOK = "notification-channels:set-source-webhook";
+export const NOTIFICATION_CHANNELS_CLEAR_SOURCE_WEBHOOK =
+  "notification-channels:clear-source-webhook";
+export const NOTIFICATION_CHANNELS_TEST_SOURCE_WEBHOOK =
+  "notification-channels:test-source-webhook";
 export const NOTIFICATION_CHANNELS_SET_SOURCE = "notification-channels:set-source";
 export const NOTIFICATION_CHANNELS_SET_GAME_GATE = "notification-channels:set-game-gate";
 export const NOTIFICATION_CHANNELS_SET_DISCORD_PING = "notification-channels:set-discord-ping";

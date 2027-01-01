@@ -14,6 +14,8 @@
   import { CREDITS_ICON_URL, PLATINUM_ICON_URL, STAT_ICON_URLS } from "../lib/assetUrls.js";
   import { formatNumber } from "../lib/format.js";
   import { locale, tr, type MessageKey } from "../lib/i18n.js";
+  import { dateFormat } from "../stores/preferences.js";
+  import { pendingSubtabNavigation } from "../stores/navigationHotkeys.js";
   import { getPlatform, invoke, on } from "../lib/ipc.js";
   import { log } from "../lib/log.js";
   import {
@@ -52,6 +54,15 @@
   const SEARCH_DEBOUNCE_MS = 250;
 
   const periodStore = persistedString("wf_missions_period", MISSION_PERIODS, "7d");
+
+  $effect(() => {
+    const pending = $pendingSubtabNavigation;
+    if (pending?.view === "missions") {
+      pendingSubtabNavigation.set(null);
+      const next = MISSION_PERIODS.find((candidate) => candidate === pending.subtab);
+      if (next) periodStore.set(next);
+    }
+  });
 
   let page = $state<MissionRewardsPage | null>(null);
   let summaries = $state<MissionRewardSummaryView[]>([]);
@@ -213,7 +224,7 @@
 
 {#snippet entryCells(entry: (typeof entries)[number])}
   <span class="w-28 shrink-0 tabular-nums text-text-muted">
-    {endedAtLabel(entry.summary.endedAt, $locale)}
+    {endedAtLabel(entry.summary.endedAt, $locale, $dateFormat)}
   </span>
   <span class="min-w-0 flex-1 truncate text-text-primary" data-mission-name>
     {missionName(entry.summary, $tr("common.unknown"))}

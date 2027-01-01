@@ -6,12 +6,16 @@ import type { RewardOverlayLayout } from "../shared/rewardOverlayLayout";
 import type { OverlayLayout, OverlayLayoutKind } from "../shared/overlayLayout";
 
 interface CycleAlerts {
-  earth: boolean;
-  cetus: boolean;
-  vallis: boolean;
-  cambion: boolean;
+  cetusDay: boolean;
+  cetusNight: boolean;
+  vallisWarm: boolean;
+  vallisCold: boolean;
+  cambionFass: boolean;
+  cambionVome: boolean;
   duviri: boolean;
 }
+
+export type CycleAlertKey = keyof CycleAlerts;
 
 export interface FissureAlert {
   id: string;
@@ -20,6 +24,8 @@ export interface FissureAlert {
   steelPath: "any" | "normal" | "steel";
   planet: string;
 }
+
+type MarketAlertClickAction = "open" | "copy";
 
 export const OVERLAY_WINDOW_KEYS = [
   "reward",
@@ -86,9 +92,13 @@ export interface OverlaySettings {
   tradeNotificationSeconds: number;
   /** Also raise an OS notification on a trade; the in-game toast shows either way. */
   tradeDesktopNotificationsEnabled: boolean;
+  /** Show trade notifications only when one of the user's WFM listings matches. */
+  tradeNotificationsWfmOnly: boolean;
   /** Seconds a Windows notification stays on screen. Windows only: the toast is
-   *  raised as incomingCall so it holds until we pull it back. */
+   *  raised as an alarm so it breaks through Focus Assist until we pull it back. */
   windowsNotificationSeconds: number;
+  /** Action taken when clicking a desktop notification from a Market Alert. */
+  marketAlertClickAction: MarketAlertClickAction;
   relicRewardsOverlayEnabled: boolean;
   relicRecommendationOverlayEnabled: boolean;
   tradeNotificationOverlayEnabled: boolean;
@@ -152,10 +162,12 @@ export const OVERLAY_SETTINGS_DEFAULTS = Object.freeze({
   rivenRescanHotkey: "F6",
   worldNotificationsEnabled: true,
   cycleAlerts: Object.freeze({
-    earth: false,
-    cetus: false,
-    vallis: false,
-    cambion: false,
+    cetusDay: false,
+    cetusNight: false,
+    vallisWarm: false,
+    vallisCold: false,
+    cambionFass: false,
+    cambionVome: false,
     duviri: false,
   }),
   cycleAlertMinutesBefore: 3,
@@ -180,7 +192,9 @@ export const OVERLAY_SETTINGS_DEFAULTS = Object.freeze({
   tradeNotificationSeconds: 5,
   // Off by default: the in-game toast already covers the common case.
   tradeDesktopNotificationsEnabled: false,
+  tradeNotificationsWfmOnly: false,
   windowsNotificationSeconds: 5,
+  marketAlertClickAction: "open" as MarketAlertClickAction,
   relicRewardsOverlayEnabled: true,
   relicRecommendationOverlayEnabled: true,
   tradeNotificationOverlayEnabled: true,

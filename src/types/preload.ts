@@ -120,6 +120,9 @@ export interface PreloadAPI {
   onMarketAlertsChanged: (
     callback: (data: IpcEventMap["market-alerts:changed"]) => void,
   ) => () => void;
+  onMarketAlertsFocusHit: (
+    callback: (hitId: IpcEventMap["market-alerts:focus-hit"]) => void,
+  ) => () => void;
   onNotificationSoundPlay: (
     callback: (payload: IpcEventMap["notification-sound-play"]) => void,
   ) => () => void;
@@ -131,6 +134,16 @@ export interface PreloadAPI {
   clearNotificationWebhook: (
     channel: IpcInvokeMap["clearNotificationWebhook"]["args"][0],
   ) => Promise<IpcInvokeMap["clearNotificationWebhook"]["return"]>;
+  setNotificationSourceWebhook: (
+    source: IpcInvokeMap["setNotificationSourceWebhook"]["args"][0],
+    url: IpcInvokeMap["setNotificationSourceWebhook"]["args"][1],
+  ) => Promise<IpcInvokeMap["setNotificationSourceWebhook"]["return"]>;
+  clearNotificationSourceWebhook: (
+    source: IpcInvokeMap["clearNotificationSourceWebhook"]["args"][0],
+  ) => Promise<IpcInvokeMap["clearNotificationSourceWebhook"]["return"]>;
+  testNotificationSourceWebhook: (
+    source: IpcInvokeMap["testNotificationSourceWebhook"]["args"][0],
+  ) => Promise<IpcInvokeMap["testNotificationSourceWebhook"]["return"]>;
   setNotificationSourceChannels: (
     source: IpcInvokeMap["setNotificationSourceChannels"]["args"][0],
     toggles: IpcInvokeMap["setNotificationSourceChannels"]["args"][1],

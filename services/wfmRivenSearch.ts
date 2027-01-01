@@ -1,6 +1,8 @@
 /** Cache main-process WFM riven searches for ten minutes. */
 
 import { wfmAttributeLabel } from "../config/shared/wfmRivenVocabulary";
+import type { WfmRivenUnavailableDetail } from "../config/shared/wfmUnavailable";
+import { isMeleeWeaponSlug } from "./rivenData";
 import { withScope } from "./logger";
 import type {
   WfmRawAuction,
@@ -19,9 +21,13 @@ interface WfmRivenListing {
   seller: string;
   sellerStatus: string | null;
   platinum: number;
-  stats: { urlName: string; name: string; value: number; positive: boolean }[];
+  stats: { urlName: string; name: string; value: number; positive: boolean; grade?: string }[];
   rerolls: number;
   modRank?: number;
+  rivenName?: string;
+  weaponUrlName?: string;
+  polarity?: string;
+  whisper?: string;
   startingPrice: number | null;
   buyoutPrice: number | null;
   isDirectSell: boolean;
@@ -49,7 +55,7 @@ function pruneCache(): void {
 
 let _loggedWfmName = false;
 
-function parseAuctions(auctions: WfmRawAuction[]): WfmRivenListing[] {
+function parseAuctions(auctions: WfmRawAuction[], fallbackWeaponSlug?: string): WfmRivenListing[] {
   const listings: WfmRivenListing[] = [];
   for (const a of auctions) {
     if (!a.item?.attributes) continue;
@@ -58,11 +64,22 @@ function parseAuctions(auctions: WfmRawAuction[]): WfmRivenListing[] {
       _loggedWfmName = true;
     }
 
+    const weaponUrlName =
+      typeof a.item?.weapon_url_name === "string" && a.item.weapon_url_name
+        ? a.item.weapon_url_name
+        : fallbackWeaponSlug;
+    const isMelee = weaponUrlName ? isMeleeWeaponSlug(weaponUrlName) : undefined;
+    const rivenName = typeof a.item?.name === "string" && a.item.name ? a.item.name : undefined;
+    const polarity =
+      typeof a.item?.polarity === "string" && a.item.polarity
+        ? a.item.polarity.toLowerCase()
+        : undefined;
+
     const stats = a.item.attributes.map((attr) => {
       const urlName = String(attr.url_name || "");
       return {
         urlName,
-        name: wfmAttributeLabel(urlName),
+        name: wfmAttributeLabel(urlName, isMelee),
         value: typeof attr.value === "number" ? attr.value : 0,
         positive: attr.positive !== false,
       };
@@ -76,6 +93,9 @@ function parseAuctions(auctions: WfmRawAuction[]): WfmRivenListing[] {
       stats,
       rerolls: a.item?.re_rolls ?? 0,
       modRank: typeof a.item?.mod_rank === "number" ? a.item.mod_rank : undefined,
+      ...(rivenName ? { rivenName } : {}),
+      ...(weaponUrlName ? { weaponUrlName } : {}),
+      ...(polarity ? { polarity } : {}),
       startingPrice: a.starting_price ?? null,
       buyoutPrice: a.buyout_price ?? null,
       isDirectSell: !!a.is_direct_sell,
@@ -120,33 +140,37 @@ export function rivenStatSearchParams(
   return params;
 }
 
-/** Why WFM did not really answer a riven search. "clearance-empty": the empty
- *  answer came over the browser-UA clearance path, where WFM serves an empty
- *  auction list whatever exists, so it cannot be told from "no listings". */
-type RivenSearchUnavailableReason =
-  | "clearance-empty"
-  | "timeout"
-  | "refused"
-  | "challenge"
-  | "failed";
-
 /** A real answer (a real empty one included) or an honest "WFM did not answer".
  *  Unavailable carries no listings, so a consumer must handle it explicitly
  *  instead of rendering an empty list as "no listings". */
 type RivenSearchResult =
   | { status: "ok"; listings: WfmRivenListing[] }
-  | { status: "unavailable"; reason: RivenSearchUnavailableReason };
+  | ({ status: "unavailable" } & WfmRivenUnavailableDetail);
 
-const REFUSED_STATUSES: ReadonlySet<number> = new Set([401, 403, 429]);
-
-function classifySearchError(err: unknown): RivenSearchUnavailableReason {
-  if (err instanceof wfmClient.WfmChallengeError) return "challenge";
+function classifySearchError(err: unknown): WfmRivenUnavailableDetail {
+  if (err instanceof wfmClient.WfmChallengeError) return { reason: "challenge" };
   if (err instanceof WfmApiError) {
-    if (err.cause instanceof WfmApiError && err.cause.code === "WFM_TIMEOUT") return "timeout";
-    if (err.code === "WFM_QUEUE_FULL" || err.code === "WFM_RATE_LIMITED") return "refused";
-    if (err.status !== undefined && REFUSED_STATUSES.has(err.status)) return "refused";
+    if (
+      (err.cause instanceof WfmApiError && err.cause.code === "WFM_TIMEOUT") ||
+      err.code === "WFM_TIMEOUT"
+    ) {
+      return { reason: "timeout" };
+    }
+    if (err.code === "WFM_RATE_LIMITED" || err.status === 429) {
+      return {
+        reason: "rate-limited",
+        ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}),
+      };
+    }
+    if (err.code === "WFM_QUEUE_FULL") return { reason: "queue-full" };
+    if (err.status === 401 || err.status === 403) {
+      return { reason: "refused", httpStatus: err.status };
+    }
+    if (err.status !== undefined && err.status >= 500) {
+      return { reason: "server-error", httpStatus: err.status };
+    }
   }
-  return "failed";
+  return { reason: "failed" };
 }
 
 /** Split capped large result sets by polarity and sort direction for full coverage. */
@@ -196,7 +220,7 @@ export async function searchSimilarRivens(
     };
 
     const addAuctions = (auctions: WfmRawAuction[]) => {
-      for (const l of parseAuctions(auctions)) {
+      for (const l of parseAuctions(auctions, weaponSlug)) {
         if (!seenIds.has(l.id)) {
           seenIds.add(l.id);
           allListings.push(l);
@@ -238,9 +262,18 @@ export async function searchSimilarRivens(
     return { status: "ok", listings: allListings.slice(0, limit) };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    const reason = classifySearchError(err);
-    log.warn(`[WfmRivenSearch] Search unavailable for "${weaponSlug}": ${reason}:`, msg);
-    return { status: "unavailable", reason };
+    const detail = classifySearchError(err);
+    const suffix =
+      detail.httpStatus !== undefined
+        ? ` (HTTP ${detail.httpStatus})`
+        : detail.retryAfterSec !== undefined
+          ? ` (retry in ${detail.retryAfterSec}s)`
+          : "";
+    log.warn(
+      `[WfmRivenSearch] Search unavailable for "${weaponSlug}": ${detail.reason}${suffix}:`,
+      msg,
+    );
+    return { status: "unavailable", ...detail };
   }
 }
 

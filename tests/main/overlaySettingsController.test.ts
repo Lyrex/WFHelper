@@ -229,6 +229,20 @@ describe("overlay settings controller", () => {
     expect(normalized.autoCloseWfmOrders).toBe(false);
   });
 
+  it("defaults to all trade notifications and preserves the WFM-only setting", () => {
+    const { controller } = buildController();
+
+    expect(controller.normalizeOverlaySettings({}).tradeNotificationsWfmOnly).toBe(false);
+    expect(
+      controller.normalizeOverlaySettings({ tradeNotificationsWfmOnly: true })
+        .tradeNotificationsWfmOnly,
+    ).toBe(true);
+    expect(
+      controller.normalizeOverlaySettings({ tradeNotificationsWfmOnly: false })
+        .tradeNotificationsWfmOnly,
+    ).toBe(false);
+  });
+
   it("keeps WFM presence automation off by default and snaps the hold duration", () => {
     const { controller } = buildController();
 
@@ -297,6 +311,52 @@ describe("overlay settings controller", () => {
       controller.normalizeOverlaySettings({ windowsNotificationSeconds: 999 })
         .windowsNotificationSeconds,
     ).toBe(60);
+  });
+
+  it("migrates legacy cycleAlerts booleans to per-state keys", () => {
+    const { controller } = buildController();
+
+    expect(
+      controller.normalizeOverlaySettings({
+        cycleAlerts: { earth: true, vallis: true, cambion: true, duviri: false },
+      }).cycleAlerts,
+    ).toEqual({
+      cetusDay: true,
+      cetusNight: true,
+      vallisWarm: true,
+      vallisCold: true,
+      cambionFass: true,
+      cambionVome: true,
+      duviri: false,
+    });
+
+    expect(
+      controller.normalizeOverlaySettings({
+        cycleAlerts: { cetus: true, cetusDay: false, vallis: false, vallisCold: true },
+      }).cycleAlerts,
+    ).toEqual({
+      cetusDay: false,
+      cetusNight: true,
+      vallisWarm: false,
+      vallisCold: true,
+      cambionFass: false,
+      cambionVome: false,
+      duviri: false,
+    });
+  });
+
+  it("normalizes the Market Alert notification click action", () => {
+    const { controller } = buildController();
+
+    expect(controller.normalizeOverlaySettings({}).marketAlertClickAction).toBe("open");
+    expect(
+      controller.normalizeOverlaySettings({ marketAlertClickAction: "copy" })
+        .marketAlertClickAction,
+    ).toBe("copy");
+    expect(
+      controller.normalizeOverlaySettings({ marketAlertClickAction: "invalid" })
+        .marketAlertClickAction,
+    ).toBe("open");
   });
 
   it("keeps the trade desktop notification opt-in off unless it is set", () => {

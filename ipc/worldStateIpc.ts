@@ -55,8 +55,6 @@ let _worldNotificationSnapshot: {
   baroExpiry: string | null;
   varziaExpiry: string | null;
   varziaLocation: string | null;
-  earthIsDay: boolean | null;
-  earthExpiry: string | null;
   cetusIsDay: boolean | null;
   cetusExpiry: string | null;
   vallisIsWarm: boolean | null;
@@ -110,7 +108,6 @@ function buildNotificationSnapshot(state: unknown) {
   const stateRecord = asRecord(state) ?? {};
   const voidTrader = asRecord(stateRecord.voidTrader) ?? {};
   const vaultTrader = asRecord(stateRecord.vaultTrader) ?? {};
-  const earthCycle = asRecord(stateRecord.earthCycle);
   const cetusCycle = asRecord(stateRecord.cetusCycle);
   const vallisCycle = asRecord(stateRecord.vallisCycle);
   const cambionCycle = asRecord(stateRecord.cambionCycle);
@@ -131,8 +128,6 @@ function buildNotificationSnapshot(state: unknown) {
     baroExpiry: str(voidTrader.expiry),
     varziaExpiry: str(vaultTrader.expiry),
     varziaLocation: str(vaultTrader.location) ?? "Varzia",
-    earthIsDay: bool(earthCycle?.isDay),
-    earthExpiry: str(earthCycle?.expiry),
     cetusIsDay: bool(cetusCycle?.isDay),
     cetusExpiry: str(cetusCycle?.expiry),
     vallisIsWarm: bool(vallisCycle?.isWarm),
@@ -227,7 +222,7 @@ const _outstandingToastTags = new Set<string>();
 /** The live PowerShell process behind each toast: it shows, sleeps, then removes. */
 const _toastChildren = new Map<string, ChildProcess>();
 
-/** Fallback for the configured dismiss delay; an incomingCall toast holds on
+/** Fallback for the configured dismiss delay; an alarm toast holds on
  *  screen until it is pulled, so this is what the user actually sees. */
 const TOAST_DISMISS_MS = 5_000;
 
@@ -254,6 +249,12 @@ const TOAST_MANAGER_TYPE_LOAD =
 
 const REMOVE_GROUP_COMMAND = `${TOAST_MANAGER_TYPE_LOAD}; [Windows.UI.Notifications.ToastNotificationManager]::History.RemoveGroup('${TOAST_GROUP}', '${APP_USER_MODEL_ID}')`;
 
+// Distinct exit code emitted when a Windows toast is clicked before dismiss.
+const TOAST_ACTIVATED_EXIT_CODE = 42;
+// Clicked, but removing the toast from the Action Center threw: main still runs the
+// click handler, and the failure sends it down the removal retry.
+const TOAST_ACTIVATED_REMOVE_FAILED_EXIT_CODE = 43;
+
 // One process per toast: show, hold for the dismiss delay, remove. A separate
 // remove process on a timer could run before this one had shown the toast.
 const SHOW_TOAST_SCRIPT = [
@@ -277,6 +278,39 @@ const SHOW_TOAST_SCRIPT = [
   "",
 ].join("\n");
 
+// WinRT fires Activated on a COM threadpool thread without a PowerShell runspace,
+// so the handler is compiled to CLR IL via Expression.Lambda to signal the wait handle.
+const SHOW_INTERACTIVE_TOAST_SCRIPT = [
+  "param([string]$XmlPath, [string]$Tag, [string]$Group, [string]$AppId, [int]$DismissMs)",
+  "$ErrorActionPreference = 'Stop'",
+  TOAST_MANAGER_TYPE_LOAD,
+  "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null",
+  "$x = New-Object Windows.Data.Xml.Dom.XmlDocument",
+  "$x.LoadXml((Get-Content -LiteralPath $XmlPath -Raw -Encoding UTF8))",
+  "$t = [Windows.UI.Notifications.ToastNotification]::new($x)",
+  "$t.Tag = $Tag",
+  "$t.Group = $Group",
+  `try { $t.ExpirationTime = [DateTimeOffset]::Now.AddMilliseconds($DismissMs + ${TOAST_EXPIRY_SLACK_MS}) } catch {}`,
+  "$evt = [System.Threading.ManualResetEventSlim]::new($false)",
+  "$ht = [Windows.Foundation.TypedEventHandler[Windows.UI.Notifications.ToastNotification, System.Object]]",
+  "$p1 = [System.Linq.Expressions.Expression]::Parameter([Windows.UI.Notifications.ToastNotification], 's')",
+  "$p2 = [System.Linq.Expressions.Expression]::Parameter([System.Object], 'a')",
+  "$call = [System.Linq.Expressions.Expression]::Call([System.Linq.Expressions.Expression]::Constant($evt), [System.Threading.ManualResetEventSlim].GetMethod('Set'))",
+  "$h = [System.Linq.Expressions.Expression]::Lambda($ht, $call, [System.Linq.Expressions.ParameterExpression[]]@($p1, $p2)).Compile()",
+  "$tok = $t.add_Activated($h)",
+  "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId).Show($t)",
+  "$clicked = $evt.Wait($DismissMs)",
+  "try { $t.remove_Activated($tok) } catch {}",
+  "$evt.Dispose()",
+  // Stop would end the script on a failed remove, before the click is reported.
+  "$removeFailed = $false",
+  "try { [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($Tag, $Group, $AppId) } catch { $removeFailed = $true }",
+  `if ($clicked -and $removeFailed) { exit ${TOAST_ACTIVATED_REMOVE_FAILED_EXIT_CODE} }`,
+  `if ($clicked) { exit ${TOAST_ACTIVATED_EXIT_CODE} }`,
+  "if ($removeFailed) { exit 1 }",
+  "",
+].join("\n");
+
 const REMOVE_TOAST_SCRIPT = [
   "param([string]$Tag, [string]$Group, [string]$AppId)",
   "$ErrorActionPreference = 'Stop'",
@@ -285,13 +319,22 @@ const REMOVE_TOAST_SCRIPT = [
   "",
 ].join("\n");
 
-function writeToastScript(kind: "show" | "remove", tag: string): string | null {
+function writeToastScript(
+  kind: "show" | "show-interactive" | "remove",
+  tag: string,
+): string | null {
   const scriptPath = path.join(
     os.tmpdir(),
     `wfc-toast-${kind}-${process.pid}-${Date.now()}-${tag}.ps1`,
   );
+  const content =
+    kind === "show"
+      ? SHOW_TOAST_SCRIPT
+      : kind === "show-interactive"
+        ? SHOW_INTERACTIVE_TOAST_SCRIPT
+        : REMOVE_TOAST_SCRIPT;
   try {
-    fs.writeFileSync(scriptPath, kind === "show" ? SHOW_TOAST_SCRIPT : REMOVE_TOAST_SCRIPT, "utf8");
+    fs.writeFileSync(scriptPath, content, "utf8");
     return scriptPath;
   } catch (err) {
     log.warn("[WorldState] toast script temp file error:", normalizeErrorMessage(err));
@@ -310,7 +353,7 @@ let _lastSoundAt = 0;
 // The two are exclusive: the app's own clip is billed to WFHelper in the volume mixer
 // (its slider applies); the system sound is billed to System Sounds instead.
 const TOAST_SILENT_AUDIO = '<audio silent="true"/>';
-// loop="false" is required: the incomingCall scenario below defaults to looping.
+// loop="false" is required: the alarm scenario below defaults to looping.
 const TOAST_SYSTEM_AUDIO = '<audio src="ms-winsoundevent:Notification.Default" loop="false"/>';
 
 function notificationSoundUsesSystem(): boolean {
@@ -443,11 +486,12 @@ function launchToast(
   xmlPath: string,
   showScriptPath: string,
   dismissMs: number,
+  onClick?: () => void,
 ): void {
   let settled = false;
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // null reason: the process exited 0 after removing its own toast.
+  // null reason: the process exited cleanly after removing its own toast.
   const settle = (failure: string | null): void => {
     if (settled) return;
     settled = true;
@@ -461,6 +505,14 @@ function launchToast(
     }
     log.warn("[WorldState] toast error:", failure);
     retryToastRemove(tag, 1);
+  };
+
+  const runClick = (): void => {
+    try {
+      onClick?.();
+    } catch (err) {
+      log.warn("[WorldState] toast click handler failed:", normalizeErrorMessage(err));
+    }
   };
 
   // Not detached: PowerShell under DETACHED_PROCESS has no console and exits without
@@ -498,19 +550,29 @@ function launchToast(
   }, dismissMs + TOAST_PROCESS_HEADROOM_MS);
   child.once("error", (err) => settle(normalizeErrorMessage(err)));
   child.once("exit", (code, signal) => {
-    if (timedOut) settle("timed out");
-    else if (code === 0) settle(null);
-    else settle(signal ? `killed by ${signal}` : `exit code ${String(code)}`);
+    if (timedOut) {
+      settle("timed out");
+    } else if (code === 0) {
+      settle(null);
+    } else if (code === TOAST_ACTIVATED_EXIT_CODE && onClick) {
+      settle(null);
+      runClick();
+    } else if (code === TOAST_ACTIVATED_REMOVE_FAILED_EXIT_CODE && onClick) {
+      settle("toast removal failed after click");
+      runClick();
+    } else {
+      settle(signal ? `killed by ${signal}` : `exit code ${String(code)}`);
+    }
   });
 }
 
-// incomingCall is what gets a toast past Focus Assist while a game runs fullscreen,
-// so the scenario stays and the toast's own process is what ends it.
-function sendWindowsToast(title: string, body: string): void {
+// alarm + a system dismiss action gets a toast past Focus Assist (including Alarms Only
+// while a game runs fullscreen), so the toast's own process is what ends it.
+function sendWindowsToast(title: string, body: string, onClick?: () => void): void {
   const tag = `wfc-${++_toastTagCounter}`;
-  const xml = `<toast scenario="incomingCall"><visual><binding template="ToastGeneric"><text>${escapeXml(
+  const xml = `<toast scenario="alarm"><visual><binding template="ToastGeneric"><text>${escapeXml(
     title,
-  )}</text><text>${escapeXml(body)}</text></binding></visual>${toastAudio()}</toast>`;
+  )}</text><text>${escapeXml(body)}</text></binding></visual><actions><action activationType="system" arguments="dismiss" content=""/></actions>${toastAudio()}</toast>`;
   const xmlPath = path.join(os.tmpdir(), `wfc-toast-${process.pid}-${Date.now()}-${tag}.xml`);
   try {
     fs.writeFileSync(xmlPath, xml, "utf8");
@@ -519,7 +581,7 @@ function sendWindowsToast(title: string, body: string): void {
     return;
   }
 
-  const showScriptPath = writeToastScript("show", tag);
+  const showScriptPath = writeToastScript(onClick ? "show-interactive" : "show", tag);
   if (!showScriptPath) {
     fs.unlink(xmlPath, () => {});
     return;
@@ -537,7 +599,7 @@ function sendWindowsToast(title: string, body: string): void {
       fs.unlink(showScriptPath, () => {});
       return;
     }
-    launchToast(tag, xmlPath, showScriptPath, dismissMs);
+    launchToast(tag, xmlPath, showScriptPath, dismissMs, onClick);
   };
   if (_startupSweepRunning) _queuedToasts.push(launch);
   else launch(false);
@@ -557,14 +619,20 @@ function sendDesktopNotification(title: string, body: string): void {
   });
 }
 
+interface DesktopNotificationOptions {
+  /** `withholdText` keeps a player's own words out of main.log; the history still lists them. */
+  withholdText?: boolean;
+  /** Runs when the player clicks the notification. */
+  onClick?: () => void;
+}
+
 /** Sends a toast; history is recorded before the platform gate, so even a system that
  *  can't show toasts still gets a logged entry (a settings-gated caller never reaches here). */
 export function sendDesktopNotificationRaw(
   title: string,
   body: string,
   kind: NotificationKind = "app",
-  /** `withholdText` keeps a player's own words out of main.log; the history still lists them. */
-  options: { withholdText?: boolean } = {},
+  options: DesktopNotificationOptions = {},
 ): void {
   recordNotification(kind, title, body);
   try {
@@ -583,7 +651,7 @@ export function sendDesktopNotificationRaw(
       return;
     }
     if (process.platform === "win32") {
-      sendWindowsToast(title, body);
+      sendWindowsToast(title, body, options?.onClick);
       return;
     }
     const ElectronNotification = notificationCtor || electronModule.Notification;
@@ -597,6 +665,15 @@ export function sendDesktopNotificationRaw(
     const release = () => {
       _activeNotifications.delete(notification);
     };
+    if (options?.onClick) {
+      notification.on("click", () => {
+        try {
+          options.onClick?.();
+        } catch (err) {
+          log.warn("[WorldState] notification click handler failed:", normalizeErrorMessage(err));
+        }
+      });
+    }
     notification.on("failed", (_event: unknown, error: string) => {
       log.warn("[WorldState] notification FAILED:", shownTitle, error);
       release();
@@ -656,10 +733,12 @@ function maybeNotifyWorldEvents(state: unknown): void {
 
   // Per-cycle transition notifications (opt-in via cycleAlerts settings)
   const cycleAlerts = ctx.overlaySettings?.cycleAlerts ?? {
-    earth: false,
-    cetus: false,
-    vallis: false,
-    cambion: false,
+    cetusDay: false,
+    cetusNight: false,
+    vallisWarm: false,
+    vallisCold: false,
+    cambionFass: false,
+    cambionVome: false,
     duviri: false,
   };
 
@@ -672,28 +751,36 @@ function maybeNotifyWorldEvents(state: unknown): void {
     body: (v: boolean | string) => string;
   }> = [
     {
-      enabled: !!cycleAlerts.earth,
-      prevVal: prev.earthIsDay,
-      nextVal: next.earthIsDay,
-      title: "Earth Cycle",
-      body: (v) => (v ? "Day has begun." : "Night has begun."),
-    },
-    {
-      enabled: !!cycleAlerts.cetus,
+      enabled:
+        next.cetusIsDay === true
+          ? !!cycleAlerts.cetusDay
+          : next.cetusIsDay === false
+            ? !!cycleAlerts.cetusNight
+            : false,
       prevVal: prev.cetusIsDay,
       nextVal: next.cetusIsDay,
       title: "Cetus Cycle",
       body: (v) => (v ? "Day has begun." : "Night has begun."),
     },
     {
-      enabled: !!cycleAlerts.vallis,
+      enabled:
+        next.vallisIsWarm === true
+          ? !!cycleAlerts.vallisWarm
+          : next.vallisIsWarm === false
+            ? !!cycleAlerts.vallisCold
+            : false,
       prevVal: prev.vallisIsWarm,
       nextVal: next.vallisIsWarm,
       title: "Orb Vallis Cycle",
       body: (v) => (v ? "Warm cycle has begun." : "Cold cycle has begun."),
     },
     {
-      enabled: !!cycleAlerts.cambion,
+      enabled:
+        next.cambionActive === "fass"
+          ? !!cycleAlerts.cambionFass
+          : next.cambionActive === "vome"
+            ? !!cycleAlerts.cambionVome
+            : false,
       prevVal: prev.cambionActive,
       nextVal: next.cambionActive,
       title: "Cambion Drift Cycle",
@@ -764,10 +851,12 @@ function checkPreCycleNotifications(state: unknown): void {
   if (!canSendNotifications()) return;
 
   const cycleAlerts = ctx.overlaySettings?.cycleAlerts ?? {
-    earth: false,
-    cetus: false,
-    vallis: false,
-    cambion: false,
+    cetusDay: false,
+    cetusNight: false,
+    vallisWarm: false,
+    vallisCold: false,
+    cambionFass: false,
+    cambionVome: false,
     duviri: false,
   };
   const leadMinutes = ctx.overlaySettings?.cycleAlertMinutesBefore ?? 3;
@@ -781,26 +870,21 @@ function checkPreCycleNotifications(state: unknown): void {
   const upcomingCycles: { key: string; enabled: boolean; expiry: string | null; label: string }[] =
     [
       {
-        key: "earth",
-        enabled: !!cycleAlerts.earth,
-        expiry: snap.earthExpiry,
-        label: snap.earthIsDay ? "Night" : "Day",
-      },
-      {
         key: "cetus",
-        enabled: !!cycleAlerts.cetus,
+        enabled: snap.cetusIsDay ? !!cycleAlerts.cetusNight : !!cycleAlerts.cetusDay,
         expiry: snap.cetusExpiry,
         label: snap.cetusIsDay ? "Night" : "Day",
       },
       {
         key: "vallis",
-        enabled: !!cycleAlerts.vallis,
+        enabled: snap.vallisIsWarm ? !!cycleAlerts.vallisCold : !!cycleAlerts.vallisWarm,
         expiry: snap.vallisExpiry,
         label: snap.vallisIsWarm ? "Cold" : "Warm",
       },
       {
         key: "cambion",
-        enabled: !!cycleAlerts.cambion,
+        enabled:
+          snap.cambionActive === "fass" ? !!cycleAlerts.cambionVome : !!cycleAlerts.cambionFass,
         expiry: snap.cambionExpiry,
         label: snap.cambionActive === "fass" ? "VOME" : "FASS",
       },

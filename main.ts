@@ -90,6 +90,7 @@ import * as rewardScanner from "./services/rewardScanner";
 import * as rewardOcrOnnx from "./services/rewardOcrOnnx";
 import * as autoUpdater from "./services/autoUpdater";
 import * as rivenBestAttributes from "./services/rivenBestAttributes";
+import * as rivenData from "./services/rivenData";
 import * as warframeStatus from "./services/warframeStatus";
 import {
   configureWarframeLifecycle,
@@ -592,6 +593,7 @@ function registerIpcHandlers(profileStage: ProfileStage): void {
 function rebuildGameData(source: string): void {
   const startedAt = performance.now();
   itemDb.buildDatabase();
+  rivenData.invalidateRivenData();
   // Relics and their reward names depend on both sources.
   relicService.invalidateRelicDatabase();
   relicRefresh.onGameDataRebuilt();
@@ -917,14 +919,22 @@ async function syncOverlayHotkeyGate(): Promise<void> {
 // for up to one tick. GetLastInputInfo is cheap enough to ask often.
 const IDLE_POLL_MS = 5_000;
 let _idlePollTimer: ReturnType<typeof setInterval> | null = null;
+let _idlePollWarned = false;
 
 function startIdlePoll(): void {
   _idlePollTimer = setInterval(() => {
     if (!wfmPresence.needsIdlePolling()) return;
     try {
       wfmPresence.syncIdle(powerMonitor.getSystemIdleTime());
-    } catch {
-      // best effort; a session without an idle source keeps the last reading
+      _idlePollWarned = false;
+    } catch (err) {
+      if (!_idlePollWarned) {
+        _idlePollWarned = true;
+        log.warn(
+          "[WFMPresence] System idle time unavailable:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     }
   }, IDLE_POLL_MS);
   _idlePollTimer.unref();
@@ -986,8 +996,11 @@ app.on("before-quit", (event) => {
     event.preventDefault();
     if (nativeQuitPending) return;
     nativeQuitPending = true;
-    void drainNativeOcr();
-    void Promise.allSettled([eeLogMonitor.dbwinWorkerStopped(), drainGameMemory()]).then(() => {
+    void Promise.allSettled([
+      eeLogMonitor.dbwinWorkerStopped(),
+      drainGameMemory(),
+      drainNativeOcr(),
+    ]).then(() => {
       nativeQuitDone = true;
       app.quit();
     });

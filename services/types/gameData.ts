@@ -17,6 +17,9 @@ export interface PepExportItem {
   category?: string;
   /** Sentinels only: the weapon the sentinel ships with. */
   defaultWeapon?: string;
+  /** Mods (ExportUpgrades) only. */
+  compatName?: string;
+  type?: string;
 }
 
 interface RecipeIngredient {
@@ -90,6 +93,8 @@ export interface RendererItemEntry {
   drops: DropEntry[];
   wikiaUrl?: string | null;
   recipe?: RecipeData;
+  /** For alternate blueprints when another recipe owns the product's canonical `recipe`. */
+  blueprintRecipe?: RecipeData;
   /** For blueprint entries: uniqueName of the item this blueprint crafts. */
   buildsProduct?: string;
   /** For blueprint entries: building it does not consume the owned copy. */

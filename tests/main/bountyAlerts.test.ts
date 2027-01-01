@@ -16,7 +16,10 @@ import {
 import {
   bountyAlertChangeFor,
   bountyBoardLabelKey,
+  bountyStanding,
   findBountyAlert,
+  isRetiredBountyWatch,
+  steelPathLevels,
   watchedBountyCount,
 } from "../../src/lib/world/bountyAlerts";
 
@@ -367,21 +370,40 @@ describe("Fornax bounty alerts", () => {
     challengeDesc: "Kill Eximus",
     enemyLevels: [75, 80],
   };
-  const docks = { syndicate: "Fornax Docks", syndicateKey: "TauFornaxDocks" };
-  const casino = { syndicate: "Fornax Casino", syndicateKey: "TauFornaxCasino" };
-  const junkyard = { syndicate: "Fornax Junkyard", syndicateKey: "TauFornaxJunkyard" };
+  const docks = { syndicate: "Manifold 90-BF", syndicateKey: "TauFornaxDocks" };
+  const casino = { syndicate: "Lastbloom Lounge", syndicateKey: "TauFornaxCasino" };
+  const junkyard = { syndicate: "Elder Rustgarden", syndicateKey: "TauFornaxJunkyard" };
   const fornaxBoard = (expiry: string, group = docks) => [{ ...group, expiry, jobs: [killEximus] }];
 
   it("names each hub board and marks only Junkyard predicted", () => {
-    expect(syndicateDisplayName("TauFornaxDocks")).toBe("Fornax Docks");
-    expect(canonicalSyndicateKey("Fornax Junkyard")).toBe("TauFornaxJunkyard");
+    expect(syndicateDisplayName("TauFornaxDocks")).toBe("Manifold 90-BF");
+    expect(canonicalSyndicateKey("Elder Rustgarden")).toBe("TauFornaxJunkyard");
     expect(isPredictedBountyBoard("TauFornaxJunkyard")).toBe(true);
-    expect(isPredictedBountyBoard("Fornax Junkyard")).toBe(true);
+    expect(isPredictedBountyBoard("Elder Rustgarden")).toBe(true);
     expect(isPredictedBountyBoard("TauFornaxCasino")).toBe(false);
-    expect(isPredictedBountyBoard("Fornax Docks")).toBe(false);
+    expect(isPredictedBountyBoard("Manifold 90-BF")).toBe(false);
     expect(isPredictedBountyBoard("HexSyndicate")).toBe(false);
     expect(bountyBoardLabelKey("TauFornaxJunkyard")).toBe("world.fornaxJunkyard");
     expect(bountyBoardLabelKey("HexSyndicate")).toBeNull();
+  });
+
+  it("still reads watches saved under the boards' former Fornax names", () => {
+    expect(canonicalSyndicateKey("Fornax Docks")).toBe("TauFornaxDocks");
+    expect(canonicalSyndicateKey("Fornax Junkyard")).toBe("TauFornaxJunkyard");
+    expect(canonicalSyndicateKey("Fornax Casino")).toBe("TauFornaxCasino");
+    expect(syndicateDisplayName("TauFornaxJunkyard")).toBe("Elder Rustgarden");
+    expect(syndicateDisplayName("TauFornaxCasino")).toBe("Lastbloom Lounge");
+    expect(isPredictedBountyBoard("Fornax Junkyard")).toBe(true);
+    const saved: BountyAlert[] = [
+      {
+        id: "old",
+        syndicateKey: "Fornax Docks",
+        jobKey: "challenge:TauKillEximus",
+        missionType: "Spy",
+      },
+    ];
+    expect(findBountyAlert(saved, docks, killEximus)).toBeDefined();
+    expect(findBountyAlert(saved, casino, killEximus)).toBeUndefined();
   });
 
   it("watches a challenge on one hub, not the same challenge on another", () => {
@@ -414,7 +436,7 @@ describe("Fornax bounty alerts", () => {
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ predicted: true });
     expect(formatBountyAlertBody(hits[0]!)).toBe(
-      "Fornax Junkyard: Spy 75-80 - Kill Eximus (predicted)",
+      "Elder Rustgarden: Spy 75-80 - Kill Eximus (predicted)",
     );
   });
 
@@ -425,6 +447,83 @@ describe("Fornax bounty alerts", () => {
     const hits = collectBountyAlertHits(fornaxBoard(at(180)), alerts, memory, NOW + 31 * 60_000);
     expect(hits).toHaveLength(1);
     expect(hits[0]!.predicted).toBeUndefined();
-    expect(formatBountyAlertBody(hits[0]!)).toBe("Fornax Docks: Spy 75-80 - Kill Eximus");
+    expect(formatBountyAlertBody(hits[0]!)).toBe("Manifold 90-BF: Spy 75-80 - Kill Eximus");
+  });
+});
+
+// Discord request, 2026-12-19: show the Steel Path levels and the standing on
+// each bounty row, not only the normal levels.
+describe("steelPathLevels", () => {
+  it("adds 100 levels on boards with a Steel Path version, by tag or display name", () => {
+    expect(steelPathLevels("TauFornaxCasino", [70, 75])).toEqual([170, 175]);
+    expect(steelPathLevels("ZarimanSyndicate", [50, 55])).toEqual([150, 155]);
+    expect(steelPathLevels("The Holdfasts", [110, 115])).toEqual([210, 215]);
+    expect(steelPathLevels("CetusSyndicate", [5, 15])).toEqual([105, 115]);
+  });
+
+  it("gives nothing for other boards or a job with no levels", () => {
+    expect(steelPathLevels("SomeEventSyndicate", [30, 40])).toBeNull();
+    expect(steelPathLevels("HexSyndicate", [0, 0])).toBeNull();
+  });
+
+  it("rejects string endpoints instead of concatenating them", () => {
+    const levels = ["5", "15"] as unknown as [number, number];
+    expect(steelPathLevels("CetusSyndicate", levels)).toBeNull();
+    expect(steelPathLevels("CetusSyndicate", [5, "15"] as unknown as [number, number])).toBeNull();
+  });
+});
+
+describe("bountyStanding", () => {
+  it("adds up every stage", () => {
+    expect(bountyStanding({ standingStages: [100, 100, 150] })).toBe(350);
+    expect(bountyStanding({ standingStages: [4000] })).toBe(4000);
+  });
+
+  it("is 0 when the job carries no standing", () => {
+    expect(bountyStanding({ standingStages: [] })).toBe(0);
+    expect(bountyStanding({})).toBe(0);
+    expect(bountyStanding({ standingStages: [Number.NaN, -5] })).toBe(0);
+  });
+
+  it("is 0 when a feed sends a scalar or an object instead of a list", () => {
+    expect(bountyStanding({ standingStages: 4000 })).toBe(0);
+    expect(bountyStanding({ standingStages: "4000" })).toBe(0);
+    expect(bountyStanding({ standingStages: { 0: 4000, length: 1 } })).toBe(0);
+    expect(bountyStanding({ standingStages: ["100", 200] })).toBe(200);
+  });
+});
+
+describe("isRetiredBountyWatch", () => {
+  const watch = (syndicateKey: string, jobKey: string) => ({ syndicateKey, jobKey });
+
+  it("retires Fornax watches on the challenges 45.0.5 removed", () => {
+    expect(isRetiredBountyWatch(watch("TauFornaxDocks", "challenge:TauKillEximus"))).toBe(true);
+    expect(
+      isRetiredBountyWatch(watch("TauFornaxJunkyard", "challenge:TauKillBlackRainEnemies")),
+    ).toBe(true);
+    expect(isRetiredBountyWatch(watch("Lastbloom Lounge", "challenge:TauKillEximus"))).toBe(true);
+  });
+
+  it("keeps Fornax watches on challenges a manifest still rolls", () => {
+    expect(
+      isRetiredBountyWatch(watch("TauFornaxCasino", "challenge:TauCasinoUseSlotMachine")),
+    ).toBe(false);
+    expect(isRetiredBountyWatch(watch("TauFornaxJunkyard", "challenge:TauCascadeBelowHalf"))).toBe(
+      false,
+    );
+    expect(isRetiredBountyWatch(watch("TauFornaxDocks", "challenge:TauFastComplete"))).toBe(false);
+  });
+
+  it("only judges a challenge on the hub whose manifest is its own", () => {
+    // Cascade runs on the Junkyard and Casino boards, not at the Docks.
+    expect(isRetiredBountyWatch(watch("TauFornaxDocks", "challenge:TauCascadeBelowHalf"))).toBe(
+      true,
+    );
+  });
+
+  it("never retires other boards or free-roam job watches", () => {
+    expect(isRetiredBountyWatch(watch("HexSyndicate", "challenge:VaniaSafeCracker"))).toBe(false);
+    expect(isRetiredBountyWatch(watch("ZarimanSyndicate", "challenge:TauKillEximus"))).toBe(false);
+    expect(isRetiredBountyWatch(watch("TauFornaxDocks", "job:/Lotus/Types/Jobs/Gone"))).toBe(false);
   });
 });

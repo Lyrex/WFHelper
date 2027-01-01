@@ -138,14 +138,58 @@ export function createOverlaySettingsController(options: OverlaySettingsControll
   function normalizeCycleAlerts(
     value: unknown,
     fallback: unknown,
-  ): { earth: boolean; cetus: boolean; vallis: boolean; cambion: boolean; duviri: boolean } {
+  ): {
+    cetusDay: boolean;
+    cetusNight: boolean;
+    vallisWarm: boolean;
+    vallisCold: boolean;
+    cambionFass: boolean;
+    cambionVome: boolean;
+    duviri: boolean;
+  } {
     const def = asRecord(fallback) ?? {};
     const v = asRecord(value) ?? {};
+    const legacyCetus =
+      v.cetus !== undefined ? !!v.cetus : v.earth !== undefined ? !!v.earth : undefined;
+    const legacyVallis = v.vallis !== undefined ? !!v.vallis : undefined;
+    const legacyCambion = v.cambion !== undefined ? !!v.cambion : undefined;
     return {
-      earth: v.earth !== undefined ? !!v.earth : !!def.earth,
-      cetus: v.cetus !== undefined ? !!v.cetus : !!def.cetus,
-      vallis: v.vallis !== undefined ? !!v.vallis : !!def.vallis,
-      cambion: v.cambion !== undefined ? !!v.cambion : !!def.cambion,
+      cetusDay:
+        v.cetusDay !== undefined
+          ? !!v.cetusDay
+          : legacyCetus !== undefined
+            ? legacyCetus
+            : !!def.cetusDay,
+      cetusNight:
+        v.cetusNight !== undefined
+          ? !!v.cetusNight
+          : legacyCetus !== undefined
+            ? legacyCetus
+            : !!def.cetusNight,
+      vallisWarm:
+        v.vallisWarm !== undefined
+          ? !!v.vallisWarm
+          : legacyVallis !== undefined
+            ? legacyVallis
+            : !!def.vallisWarm,
+      vallisCold:
+        v.vallisCold !== undefined
+          ? !!v.vallisCold
+          : legacyVallis !== undefined
+            ? legacyVallis
+            : !!def.vallisCold,
+      cambionFass:
+        v.cambionFass !== undefined
+          ? !!v.cambionFass
+          : legacyCambion !== undefined
+            ? legacyCambion
+            : !!def.cambionFass,
+      cambionVome:
+        v.cambionVome !== undefined
+          ? !!v.cambionVome
+          : legacyCambion !== undefined
+            ? legacyCambion
+            : !!def.cambionVome,
       duviri: v.duviri !== undefined ? !!v.duviri : !!def.duviri,
     };
   }
@@ -258,10 +302,12 @@ export function createOverlaySettingsController(options: OverlaySettingsControll
         Number((defaults as Record<string, unknown>).tradeNotificationSeconds ?? 5),
       ),
       tradeDesktopNotificationsEnabled: booleanSetting("tradeDesktopNotificationsEnabled"),
+      tradeNotificationsWfmOnly: booleanSetting("tradeNotificationsWfmOnly"),
       windowsNotificationSeconds: normalizeNotificationSeconds(
         candidate.windowsNotificationSeconds,
         Number((defaults as Record<string, unknown>).windowsNotificationSeconds ?? 5),
       ),
+      marketAlertClickAction: candidate.marketAlertClickAction === "copy" ? "copy" : "open",
       wfmStatusHoldMinutes: normalizeWfmHoldMinutes(
         candidate.wfmStatusHoldMinutes,
         Number((defaults as Record<string, unknown>).wfmStatusHoldMinutes ?? 0),

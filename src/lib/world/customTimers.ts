@@ -8,6 +8,7 @@ import {
   type TimerSchedule,
 } from "../../../config/shared/customTimers.js";
 import type { NotificationChannelState } from "../../../config/shared/notifications.js";
+import { formatNamedDate, type DateFormatOrder } from "../dateFormat.js";
 import type { MessageKey, Translator } from "../i18n.js";
 
 /** A Forma takes 23 hours in the Foundry (the recipe's buildTime is 82800 s). */
@@ -173,7 +174,11 @@ export function timersMuted(channels: NotificationChannelState | null): boolean 
   if (!channels) return false;
   const route = channels.sources.customTimers;
   if (route.native) return false;
-  return !(route.webhook && Object.values(channels.webhooks).some((w) => w.configured));
+  return !(
+    route.webhook &&
+    (Object.values(channels.webhooks).some((w) => w.configured) ||
+      Boolean(channels.discordSourceWebhooks?.customTimers?.configured))
+  );
 }
 
 /** The warning for a timer file that was not read cleanly, or null when it was. */
@@ -272,14 +277,8 @@ export function scheduleSummary(schedule: TimerSchedule, t: Translator, locale: 
 }
 
 /** The next ring as the player's own date and time, for a tooltip. */
-export function nextRingLabel(ms: number, locale: string): string {
-  return new Intl.DateTimeFormat(locale, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(ms);
+export function nextRingLabel(ms: number, locale: string, order: DateFormatOrder = "dmy"): string {
+  return formatNamedDate(ms, order, locale, { weekday: "short", time: true });
 }
 
 export function weekdayOptions(locale: string): Array<{ value: string; label: string }> {

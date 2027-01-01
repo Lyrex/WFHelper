@@ -36,8 +36,13 @@ export interface ComponentInfo {
   /** Copies actually crafted, which a held blueprint does not add to. */
   built?: number;
   building?: boolean;
+  /** Units the pending Foundry builds will yield: recipe output times copies. A resource
+   *  batch makes many (Fersteel Alloy x20), so one unit would understate it. */
+  buildingUnits?: number;
   /** Its blueprint is in the inventory but the part itself has not been crafted. */
   blueprintHeld?: boolean;
+  /** A farmed resource, not a part: relics and the market never supply it. */
+  resource?: boolean;
   drops?: DropInfo[];
   [key: string]: unknown;
 }
@@ -72,11 +77,17 @@ export interface ItemDbEntry {
   masterable?: boolean;
   ducats?: number | null;
   recipe?: RecipeData;
+  /** For alternate blueprints when another recipe owns the product's canonical `recipe`. */
+  blueprintRecipe?: RecipeData;
   buildsProduct?: string;
   /** Building it does not consume the owned copy. */
   reusableBlueprint?: boolean;
   /** Mods only: rarity, set, slot and drop-source tags for the collection filters. */
   mod?: ModInfo;
+  /** Mods & Arcanes: sanitized max-rank effect lines from WFCD `levelStats`. */
+  maxRankStats?: string[];
+  /** PEP fallback compatName when WFCD `mod.compat` is unavailable. */
+  compatName?: string;
   [key: string]: unknown;
 }
 
@@ -190,6 +201,7 @@ export interface ParsedItem extends MarketAcquisition {
   inventoryGroup?: InventoryGroup;
   favorite?: boolean;
   equipped?: boolean;
+  equippedCount?: number;
   equippedIn?: string[];
   leveledUp?: boolean;
   debugReason?: string;

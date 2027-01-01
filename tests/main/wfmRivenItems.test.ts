@@ -23,9 +23,11 @@ vi.mock("../../services/wfmClient", () => ({
 }));
 
 import {
+  getCachedRivenWeaponName,
   getRivenWeaponSlugs,
   isRivenWeaponSlug,
   resetRivenItemsForTest,
+  resolveRivenMarketSlug,
 } from "../../services/wfmRivenItems";
 
 const CACHE_FILE = "wfm-riven-items.json";
@@ -147,5 +149,53 @@ describe("wfmRivenItems", () => {
 
     expect(await first).toBe(await second);
     expect(mocks.requestMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves a weapon to the slug the cached list has it under", () => {
+    writeCache(Date.now(), {
+      "dark_split_sword_(dual_swords)": "Dark Split-Sword",
+      boar: "Boar",
+    });
+
+    expect(resolveRivenMarketSlug("Dark Split-Sword")).toBe("dark_split_sword_(dual_swords)");
+    expect(resolveRivenMarketSlug("Boar Prime")).toBe("boar");
+    expect(resolveRivenMarketSlug("Rubico")).toBe("rubico");
+  });
+
+  it("resolves to the family slug when no list is cached", () => {
+    expect(resolveRivenMarketSlug("Boar Prime")).toBe("boar");
+  });
+
+  describe("getCachedRivenWeaponName", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const cacheReads = (spy: { mock: { calls: unknown[][] } }): number =>
+      spy.mock.calls.filter(([file]) => String(file).endsWith(CACHE_FILE)).length;
+
+    it("reads the disk cache once when there is none, however often it is asked", () => {
+      const spy = vi.spyOn(fs, "readFileSync");
+      for (let i = 0; i < 5; i++) expect(getCachedRivenWeaponName("rubico")).toBeNull();
+
+      expect(cacheReads(spy)).toBe(1);
+    });
+
+    it("names a weapon from the disk cache and stops reading once memoized", () => {
+      writeCache(Date.now(), { rubico: "Rubico" });
+      const spy = vi.spyOn(fs, "readFileSync");
+
+      expect(getCachedRivenWeaponName("rubico")).toBe("Rubico");
+      expect(getCachedRivenWeaponName("rubico")).toBe("Rubico");
+      expect(cacheReads(spy)).toBe(1);
+    });
+
+    it("answers from a later network refresh after an empty disk lookup", async () => {
+      expect(getCachedRivenWeaponName("rubico")).toBeNull();
+      mocks.requestMock.mockResolvedValue(itemsPayload({ rubico: "Rubico" }));
+      await getRivenWeaponSlugs();
+
+      expect(getCachedRivenWeaponName("rubico")).toBe("Rubico");
+    });
   });
 });

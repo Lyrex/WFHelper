@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import { DISCORD_URL, PATREON_URL } from "../../config/links.js";
   import { locale, tr } from "../../lib/i18n.js";
+  import { formatNamedDate } from "../../lib/dateFormat.js";
+  import { dateFormat } from "../../stores/preferences.js";
   import { invoke, on, send } from "../../lib/ipc.js";
   import type { RelicDataInfo } from "../../../config/shared/relicDataInfo.js";
   import SettingsSection from "./SettingsSection.svelte";
@@ -25,11 +27,7 @@
   const relicPublishedDate = $derived.by(() => {
     const published = relicData?.source === "downloaded" ? relicData.publishedAt : null;
     if (!published) return null;
-    return new Date(published).toLocaleDateString($locale, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
+    return formatNamedDate(published, $dateFormat, $locale, { year: true });
   });
   const relicDataValue = $derived(
     !relicData?.version
@@ -86,7 +84,7 @@
     },
     {
       label: $tr("settings.creditSource"),
-      url: "https://github.com/WFHelper/WFHelper",
+      url: "https://github.com/SunlessDantes/WFHelper",
       text: "GitHub",
     },
     { label: $tr("settings.creditWebsite"), url: "https://wfhelper.com", text: "wfhelper.com" },

@@ -5,19 +5,19 @@ import * as rivenGrading from "../services/rivenGrading";
 import * as wfmRivenSearch from "../services/wfmRivenSearch";
 import * as rivenData from "../services/rivenData";
 import * as rivenBestAttributes from "../services/rivenBestAttributes";
-import { isMultiplierTag } from "../services/rivenConstants";
-import { getRivenWeaponSlugs } from "../services/wfmRivenItems";
+import {
+  getCachedRivenWeaponName,
+  getRivenWeaponSlugs,
+  resolveRivenMarketSlug,
+} from "../services/wfmRivenItems";
 import { boundedInt, isObject, stringArray } from "./ipcValidators";
 import { toFiniteNumber } from "../config/shared/numeric";
 import { toNonEmptyString } from "../config/shared/stringValidation";
-import { normalizeWfmSlugKey } from "../config/shared/wfm";
+import { titleFromSlug } from "../config/shared/wfm";
+import { buildMarketAlertWhisper, formatRivenDisplayName } from "../config/shared/marketAlertTypes";
 import { rivenMarketSearchUrl } from "../config/shared/wfmUnavailable";
 import { VARIANT_PREFIXES, VARIANT_SUFFIXES } from "../config/shared/weaponVariants";
-import {
-  polarityToWfm,
-  tagToWfmUrlName,
-  wfmUrlNameToTag,
-} from "../config/shared/wfmRivenVocabulary";
+import { polarityToWfm, tagToWfmUrlName } from "../config/shared/wfmRivenVocabulary";
 import {
   RIVENS_GET,
   RIVENS_GET_WEAPON_NAMES,
@@ -98,33 +98,8 @@ function parseContractGradeRequest(value: unknown): ContractGradeRequest | null 
   return { weaponName, modRank, stats };
 }
 
-// A contract names its weapon by WFM family slug, title-cased: "Silva And Aegis".
-function resolveContractWeapon(name: string): string | null {
-  if (rivenData.getWeaponDisposition(name) != null) return name;
-  const slug = normalizeWfmSlugKey(name);
-  return slug ? weaponNameForFamilySlug(slug) : null;
-}
-
-// WFM speaks url_names, but a seller's client may have sent a localized label.
-function contractStatTag(name: string, isMelee: boolean): string | null {
-  const key = name.toLowerCase().trim();
-  return wfmUrlNameToTag(key, isMelee) ?? rivenData.statNameToTag(key.replace(/_/g, " "));
-}
-
 function gradeContract(request: ContractGradeRequest): ContractGrade | null {
-  const weapon = resolveContractWeapon(request.weaponName);
-  if (!weapon) return null;
-  const isMelee = rivenData.isMeleeWeapon(weapon);
-  const stats = request.stats.map((stat) => {
-    const tag = contractStatTag(stat.name, isMelee);
-    return {
-      name: tag ? rivenData.getStatDisplayName(tag, isMelee) : stat.name,
-      positive: stat.positive,
-      value: stat.value == null ? null : Math.abs(stat.value),
-      multiplier: tag != null && isMultiplierTag(tag),
-    };
-  });
-  const graded = rivenGrading.gradeRiven(weapon, stats, request.modRank);
+  const graded = rivenGrading.gradeWfmContract(request);
   if (!graded) return null;
   return {
     overallGrade: graded.overallGrade,
@@ -162,14 +137,6 @@ function isCreateAuctionStat(value: unknown): value is CreateAuctionStat {
   );
 }
 
-function weaponNameForFamilySlug(slug: string): string | null {
-  if (!/^[a-z0-9_]+$/.test(slug)) return null;
-  for (const name of rivenData.getAllRivenWeaponNames()) {
-    if (rivenData.getRivenFamilySlug(name) === slug) return name;
-  }
-  return null;
-}
-
 function hasVariantAffix(name: string): boolean {
   const lc = name.toLowerCase();
   return (
@@ -178,19 +145,92 @@ function hasVariantAffix(name: string): boolean {
   );
 }
 
+/** One name per family on warframe.market's riven list, or every local riven
+ *  weapon when that list is unavailable. */
 async function rivenMarketWeaponNames(): Promise<string[]> {
   const names = rivenData.getAllRivenWeaponNames();
   const families = await getRivenWeaponSlugs();
   if (!families) return names;
   const byFamily = new Map<string, string>();
   for (const name of names) {
-    const slug = rivenData.getRivenFamilySlug(name);
+    const slug = resolveRivenMarketSlug(name);
     if (!slug || !families.has(slug)) continue;
     const chosen = byFamily.get(slug);
     if (chosen && (!hasVariantAffix(chosen) || hasVariantAffix(name))) continue;
     byFamily.set(slug, name);
   }
+  // Weapons newer than the bundled game data.
+  for (const slug of families) {
+    if (byFamily.has(slug)) continue;
+    const name = getCachedRivenWeaponName(slug);
+    if (name && resolveRivenMarketSlug(name) === slug) byFamily.set(slug, name);
+  }
   return [...byFamily.values()].sort((a, b) => a.localeCompare(b));
+}
+
+function enrichSearchListing<
+  T extends {
+    stats?: { urlName: string; name: string; value: number; positive: boolean; grade?: string }[];
+    modRank?: number;
+    buyoutPrice?: number | null;
+    seller?: string;
+    weaponUrlName?: string;
+    rivenName?: string;
+    whisper?: string;
+  },
+>(listing: T, weapon: string, slug: string): T {
+  const hasStats = Array.isArray(listing.stats) && listing.stats.length > 0;
+  const hasSeller = typeof listing.seller === "string" && listing.seller !== "";
+  if (!hasStats && !hasSeller) return listing;
+
+  let stats = listing.stats;
+  if (hasStats && typeof rivenGrading.gradeWfmContract === "function") {
+    try {
+      const graded = rivenGrading.gradeWfmContract({
+        weaponName: weapon,
+        modRank: listing.modRank ?? null,
+        stats: listing.stats!.map((s) => ({
+          name: s.urlName,
+          positive: s.positive,
+          value: s.value,
+        })),
+      });
+      if (graded) {
+        stats = listing.stats!.map((s, idx) => {
+          const grade = graded.stats[idx]?.grade;
+          return grade ? { ...s, grade } : s;
+        });
+      }
+    } catch {
+      // Leave stats ungraded when a listing cannot be scored.
+    }
+  }
+
+  let whisper: string | undefined;
+  if (
+    listing.buyoutPrice != null &&
+    listing.buyoutPrice > 0 &&
+    listing.seller &&
+    listing.seller !== "Unknown"
+  ) {
+    const weaponSlug = listing.weaponUrlName || slug;
+    const cachedName =
+      typeof getCachedRivenWeaponName === "function" ? getCachedRivenWeaponName(weaponSlug) : null;
+    const weaponDisplayName = weaponSlug ? (cachedName ?? titleFromSlug(weaponSlug)) : weapon;
+    const rivenDisplayName = formatRivenDisplayName(weaponDisplayName, listing.rivenName);
+    whisper = buildMarketAlertWhisper({
+      seller: listing.seller,
+      itemName: rivenDisplayName,
+      platinum: listing.buyoutPrice,
+      action: "buy",
+    });
+  }
+
+  return {
+    ...listing,
+    ...(stats ? { stats } : {}),
+    ...(whisper ? { whisper } : {}),
+  };
 }
 
 function register(): void {
@@ -203,11 +243,8 @@ function register(): void {
     return rivenFingerprint.decodeAllRivens(ctx.currentInventoryData);
   });
 
-  handleAuthorized(
-    RIVENS_GET_WEAPON_NAMES,
-    assertMainRendererSender,
-    (_event, rivenMarketOnly: unknown) =>
-      rivenMarketOnly === true ? rivenMarketWeaponNames() : rivenData.getAllRivenWeaponNames(),
+  handleAuthorized(RIVENS_GET_WEAPON_NAMES, assertMainRendererSender, () =>
+    rivenMarketWeaponNames(),
   );
 
   handleAuthorized(RIVENS_GET_STAT_OPTIONS, assertMainRendererSender, () =>
@@ -226,7 +263,7 @@ function register(): void {
     ) => {
       const weapon = toNonEmptyString(weaponName, 120);
       if (!weapon) return NO_AUCTIONS;
-      const slug = rivenData.getRivenFamilySlug(weapon);
+      const slug = resolveRivenMarketSlug(weapon);
       if (!slug) return NO_AUCTIONS;
 
       const posArr = stringArray(positiveWfmNames, MAX_AUCTION_STATS, 100);
@@ -239,8 +276,17 @@ function register(): void {
         fullCoverage: fullCoverage === true,
       });
       return result.status === "ok"
-        ? result
-        : { status: "unavailable", marketUrl: rivenMarketSearchUrl(slug) };
+        ? {
+            status: "ok",
+            listings: result.listings.map((listing) => enrichSearchListing(listing, weapon, slug)),
+          }
+        : {
+            status: "unavailable",
+            marketUrl: rivenMarketSearchUrl(slug),
+            reason: result.reason,
+            ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+            ...(result.retryAfterSec !== undefined ? { retryAfterSec: result.retryAfterSec } : {}),
+          };
     },
   );
 
@@ -269,7 +315,7 @@ function register(): void {
       const detail = rivenBestAttributes.getGoodRollDetail(weapon, rivenData.isMeleeWeapon(weapon));
       if (detail) return detail;
       // WFM slugs spell the ampersand out ("silva_and_aegis"), so the sheet's name never matches.
-      const bySlug = weaponNameForFamilySlug(weapon);
+      const bySlug = rivenData.getWeaponNameForFamilySlug(weapon);
       return bySlug
         ? rivenBestAttributes.getGoodRollDetail(bySlug, rivenData.isMeleeWeapon(bySlug))
         : null;
@@ -340,7 +386,7 @@ function register(): void {
       const descriptionValue = auctionDescription(description);
       if (descriptionValue == null) return { ok: false, error: "Invalid description" };
 
-      const slug = rivenData.getRivenFamilySlug(weapon);
+      const slug = resolveRivenMarketSlug(weapon);
       if (!slug) return { ok: false, error: "Unknown weapon" };
 
       const attributes = stats.map((s) => {

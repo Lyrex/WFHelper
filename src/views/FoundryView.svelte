@@ -27,6 +27,7 @@
   } from "../stores/pinnedRecipes.js";
   import { masteryData } from "../stores/mastery.js";
   import { activeItem } from "../stores/modals.js";
+  import { pendingSubtabNavigation } from "../stores/navigationHotkeys.js";
   import { formatBuildTime, formatTimeRemaining, formatNumber } from "../lib/format.js";
   import { compareSharedFilterSort, matchesSharedFilters } from "../lib/filters.js";
   import { buildPartState, collectRecipeMaterialNames } from "../lib/craftingTree.js";
@@ -321,8 +322,15 @@
     activeFilter.set(key as FilterKey);
   }
 
+  $: if ($pendingSubtabNavigation?.view === "foundry") {
+    const requested = $pendingSubtabNavigation.subtab;
+    pendingSubtabNavigation.set(null);
+    setActiveFilter(requested);
+  }
+
   function ingredientName(un: string): string {
-    return $itemDb[un]?.name ?? un.split("/").pop() ?? un;
+    const db = $itemDb[un];
+    return db?.displayName ?? db?.name ?? un.split("/").pop() ?? un;
   }
   function ingredientImage(un: string): string | null {
     return ($itemDb[un]?.imageUrl as string | null) ?? null;

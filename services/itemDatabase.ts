@@ -15,6 +15,7 @@ import { WIKI_ITEM_ART } from "../config/shared/wikiItemArt";
 import { WIKI_MOD_ART, WIKI_MOD_ART_BY_NAME } from "../config/shared/wikiModArt";
 import {
   buildModInfo,
+  extractMaxRankStats,
   rendererModDrops,
   RENDERER_DROP_LIMIT,
   type ModInfo,
@@ -214,6 +215,10 @@ interface ItemEntry extends MarketAcquisition {
   isBuildComponent?: boolean;
   componentOf?: string;
   mod?: ModInfo;
+  /** Mods & Arcanes: sanitized max-rank effect lines from WFCD `levelStats`. */
+  maxRankStats?: string[];
+  /** PEP fallback compatName when WFCD `mod.compat` is unavailable. */
+  compatName?: string;
   /** The drops a mod sends the renderer: every source tag covered by an own drop. */
   rendererDrops?: DropEntry[];
 }
@@ -226,6 +231,8 @@ let wfcdItemsByUniqueName: Record<string, ItemEntry> = {};
 let sentinelWeapons = new Map<string, string>();
 /** Maps resultType (the produced item's uniqueName) -> recipe data. */
 let recipesByResultType: Record<string, RecipeData> = {};
+/** Maps blueprint uniqueName -> its own recipe data (preserves alternate recipes for the same product). */
+let recipesByBlueprint: Record<string, RecipeData> = {};
 /** Maps blueprint uniqueName -> resultType it builds. */
 let resultTypeByBlueprint: Record<string, string> = {};
 /** Blueprints DE marks consumeOnUse=false: the copy survives its own build. */
@@ -240,6 +247,9 @@ let wfcdPartsByParent = new Map<string, Set<string>>();
 let baseVaulted = new Map<ItemEntry, boolean>();
 /** Entries the last relic pass changed. */
 let relicVaultTouched = new Set<ItemEntry>();
+// Entries made from a parent's component list, which copy the parent's category and
+// type. A standalone WFCD row for the same uniqueName replaces both.
+let parentSynthesizedComponents = new Set<ItemEntry>();
 
 function loadDict(): Readonly<Record<string, string>> {
   let failure = "file missing";
@@ -383,6 +393,14 @@ function loadPublicExportPlus(): number {
           description: resolveName(item.description) || "",
           productCategory: item.productCategory || null,
           ducats: pepDucats,
+          ...(exportKey === "ExportUpgrades" &&
+          typeof item.compatName === "string" &&
+          item.compatName.trim()
+            ? { compatName: item.compatName.trim() }
+            : {}),
+          ...(exportKey === "ExportUpgrades" && typeof item.type === "string" && item.type.trim()
+            ? { type: item.type.trim() }
+            : {}),
           _source: "pep",
         };
         pepCount++;
@@ -464,6 +482,13 @@ function loadWfcdItems(): number {
         wfcdEntry.mod = modInfo;
         wfcdEntry.rendererDrops = rendererModDrops<DropEntry>(item);
       }
+      const maxRankStats =
+        item.category === "Mods" || item.category === "Arcanes"
+          ? extractMaxRankStats(item.levelStats)
+          : undefined;
+      if (maxRankStats) {
+        wfcdEntry.maxRankStats = maxRankStats;
+      }
 
       wfcdItemsByUniqueName[item.uniqueName] = wfcdEntry;
 
@@ -518,6 +543,7 @@ function loadWfcdItems(): number {
 
             if (!existingComponent) {
               itemsByUniqueName[comp.uniqueName] = componentEntry;
+              parentSynthesizedComponents.add(componentEntry);
               wfcdComponentNewCount++;
             } else {
               if (
@@ -656,11 +682,20 @@ function loadWfcdItems(): number {
           existing.mod = modInfo;
           existing.rendererDrops = wfcdEntry.rendererDrops;
         }
+        if (maxRankStats) {
+          existing.maxRankStats = maxRankStats;
+        }
         if (!existing.productCategory && item.productCategory) {
           existing.productCategory = item.productCategory;
         }
         if (!existing.type && item.type) {
           existing.type = item.type;
+        }
+        // Items sort by name, so a parent can be processed before its resource; the
+        // stand-in then carries the parent's category and a "... Part" type.
+        if (parentSynthesizedComponents.delete(existing)) {
+          existing.category = wfcdEntry.category;
+          if (item.type) existing.type = item.type;
         }
         if (!existing.description && item.description) {
           existing.description = item.description;
@@ -701,6 +736,7 @@ function shareModInfoBySameName(): void {
     const donor = donors.get(item.name.toLowerCase())?.entry;
     if (!donor?.mod) continue;
     item.mod = donor.mod;
+    if (!item.maxRankStats && donor.maxRankStats) item.maxRankStats = donor.maxRankStats;
     if (donor.rendererDrops) item.rendererDrops = donor.rendererDrops;
   }
 }
@@ -828,17 +864,20 @@ function buildRecipeIndex(): void {
     if (!exportData || typeof exportData !== "object") return;
 
     recipesByResultType = {};
+    recipesByBlueprint = {};
     resultTypeByBlueprint = {};
     reusableBlueprints = new Set();
     marketCreditsByResultType = {};
     dojoResearchResultTypes = new Set();
+    const canonicalIsMarket = new Set<string>();
     let count = 0;
     for (const [recipeKey, item] of Object.entries(exportData) as [string, PepRecipeItem][]) {
       if (!item.resultType || !Array.isArray(item.ingredients)) continue;
       resultTypeByBlueprint[recipeKey] = item.resultType;
       if (item.consumeOnUse === false) reusableBlueprints.add(recipeKey);
       // DE's raw export has no market fields, so an overlay-only recipe cannot claim one.
-      if (baseRecipes?.[recipeKey] && item.excludeFromMarket !== true) {
+      const isMarketRecipe = Boolean(baseRecipes?.[recipeKey] && item.excludeFromMarket !== true);
+      if (isMarketRecipe) {
         const credits =
           typeof item.creditsCost === "number" && Number.isFinite(item.creditsCost)
             ? item.creditsCost
@@ -848,7 +887,7 @@ function buildRecipeIndex(): void {
           marketCreditsByResultType[item.resultType] = credits;
         }
       }
-      recipesByResultType[item.resultType] = {
+      const recipeData: RecipeData = {
         buildPrice: item.buildPrice || 0,
         buildTime: item.buildTime || 0,
         num: item.num || 1,
@@ -860,6 +899,15 @@ function buildRecipeIndex(): void {
           count: i.ItemCount || 1,
         })),
       };
+      recipesByBlueprint[recipeKey] = recipeData;
+      if (
+        !recipesByResultType[item.resultType] ||
+        isMarketRecipe ||
+        !canonicalIsMarket.has(item.resultType)
+      ) {
+        recipesByResultType[item.resultType] = recipeData;
+        if (isMarketRecipe) canonicalIsMarket.add(item.resultType);
+      }
       count++;
     }
 
@@ -1115,6 +1163,7 @@ export function buildDatabase(): void {
   wfcdItemsByUniqueName = {};
   sentinelWeapons = new Map();
   recipesByResultType = {};
+  recipesByBlueprint = {};
   resultTypeByBlueprint = {};
   reusableBlueprints = new Set();
   marketCreditsByResultType = {};
@@ -1122,6 +1171,7 @@ export function buildDatabase(): void {
   wfcdPartsByParent = new Map();
   baseVaulted = new Map();
   relicVaultTouched = new Set();
+  parentSynthesizedComponents = new Set();
 
   const pepCount = loadPublicExportPlus();
   buildRecipeIndex();
@@ -1384,7 +1434,14 @@ export function getRendererLookup(): Record<string, RendererItemEntry> {
       ),
       wikiaUrl: item.wikiaUrl || null,
       ...(item.mod ? { mod: item.mod } : {}),
+      ...(item.maxRankStats ? { maxRankStats: item.maxRankStats } : {}),
+      ...(item.compatName ? { compatName: item.compatName } : {}),
       ...(recipesByResultType[key] ? { recipe: recipesByResultType[key] } : {}),
+      ...(recipesByBlueprint[key] &&
+      resultTypeByBlueprint[key] &&
+      recipesByResultType[resultTypeByBlueprint[key]]?.blueprintUniqueName !== key
+        ? { blueprintRecipe: recipesByBlueprint[key] }
+        : {}),
       ...(reusableBlueprints.has(key) ? { reusableBlueprint: true } : {}),
       ...(resultTypeByBlueprint[key] && itemsByUniqueName[resultTypeByBlueprint[key]]
         ? { buildsProduct: resultTypeByBlueprint[key] }

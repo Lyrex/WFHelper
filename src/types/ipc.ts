@@ -19,6 +19,7 @@ import type {
   WfmUserProfile,
 } from "./market.js";
 import type { WfmPublicGetRequest, WfmPublicGetResponse } from "../../config/shared/wfm.js";
+import type { WfmRivenUnavailableReason } from "../../config/shared/wfmUnavailable.js";
 import type { DropRow, DropSearchMode, DropSearchResult } from "../../config/shared/dropTypes.js";
 import type { SpawnNode } from "../../config/shared/spawnNodeTypes.js";
 import type { SyndicateNames } from "../../config/shared/syndicateTypes.js";
@@ -63,6 +64,7 @@ import type {
   NotificationChannelState,
   NotificationEntry,
   NotificationSource,
+  RoutableNotificationSource,
   SetDiscordPingResult,
   SetWebhookResult,
   SourceChannelToggles,
@@ -519,6 +521,18 @@ export interface IpcInvokeMap {
     args: [channel: WebhookChannel];
     return: NotificationChannelState;
   };
+  setNotificationSourceWebhook: {
+    args: [source: RoutableNotificationSource, url: string];
+    return: SetWebhookResult;
+  };
+  clearNotificationSourceWebhook: {
+    args: [source: RoutableNotificationSource];
+    return: NotificationChannelState;
+  };
+  testNotificationSourceWebhook: {
+    args: [source: RoutableNotificationSource];
+    return: WebhookTestResult;
+  };
   setNotificationSourceChannels: {
     args: [source: NotificationSource, toggles: SourceChannelToggles];
     return: NotificationChannelState;
@@ -668,7 +682,7 @@ export interface IpcInvokeMap {
     return: RivenResult;
   };
   getRivenWeaponNames: {
-    args: [rivenMarketOnly?: boolean];
+    args: [];
     return: string[];
   };
   getRivenStatOptions: {
@@ -918,16 +932,26 @@ interface RivenContractGradesResult {
 /** "unavailable": warframe.market did not really answer, which is not the same as no listings. */
 type RivenAuctionSearchResult =
   | { status: "ok"; listings: WfmRivenListing[] }
-  | { status: "unavailable"; marketUrl: string };
+  | {
+      status: "unavailable";
+      marketUrl: string;
+      reason?: WfmRivenUnavailableReason;
+      httpStatus?: number;
+      retryAfterSec?: number;
+    };
 
 export interface WfmRivenListing {
   id: string;
   seller: string;
   sellerStatus: string | null;
   platinum: number;
-  stats: { urlName: string; name: string; value: number; positive: boolean }[];
+  stats: { urlName: string; name: string; value: number; positive: boolean; grade?: string }[];
   rerolls: number;
   modRank?: number;
+  rivenName?: string;
+  weaponUrlName?: string;
+  polarity?: string;
+  whisper?: string;
   startingPrice: number | null;
   buyoutPrice: number | null;
   isDirectSell: boolean;
@@ -1020,6 +1044,7 @@ export interface IpcEventMap {
   "notification-history-added": NotificationEntry;
   "notification-sound-play": import("../../config/shared/notificationSound.js").NotificationSoundPlayback;
   "market-alerts:changed": undefined;
+  "market-alerts:focus-hit": string;
   "workbench-state": WorkbenchState;
   "popout-state-changed": PopoutWindowInfo[];
 }
